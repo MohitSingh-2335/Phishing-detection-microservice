@@ -1,94 +1,104 @@
 # Phishing Detection Microservice
 
-Real-time URL phishing detection API powered by an XGBoost classifier with HMAC-SHA256 authentication and redirect tracing.
+Real-time URL phishing detection microservice using a scheme-invariant XGBoost classifier (`21` lexical URL features) behind a Flask REST API with HMAC-SHA256 authentication, replay protection, and SSRF-safe redirect tracing.
 
-[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org/)
-[![XGBoost](https://img.shields.io/badge/XGBoost-337AB7?style=flat-square)](https://xgboost.readthedocs.io/)
-[![Flask](https://img.shields.io/badge/Flask-000000?style=flat-square&logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
-[![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?style=flat-square&logo=scikit-learn&logoColor=white)](https://scikit-learn.org/)
+[![CI](https://github.com/MohitSingh-2335/Phishing-detection-microservice/actions/workflows/ci.yml/badge.svg)](https://github.com/MohitSingh-2335/Phishing-detection-microservice/actions/workflows/ci.yml)
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
-Phishing attacks deceive users with lookalike URLs to steal credentials, and standard HTTPS indicators cannot be trusted because malicious domains also use SSL certificates. This microservice extracts 12 lexical, structural, and statistical URL features to detect phishing links without downloading entire webpages. Evaluated on a 20% holdout split from 707,517 labeled URLs, the trained XGBoost classifier delivers 91.05% accuracy and 91.37% precision.
+## Why This Exists & Honest Results
 
-**Live Demo:** https://url-tester.netlify.app/
+Phishing links mimic trusted brands, and HTTPS indicators alone no longer catch attacks because malicious sites use free SSL certificates too. After auditing the initial `v1` model, we found `80.13%` feature dependence on HTTP vs. HTTPS and `81.34%` domain overlap between train and test splits, causing false alarms on `https://www.google.com` (`0.9914`) while passing `https://secure-paypal-login.xyz/account/verify` (`0.4271`).
 
-## Results
+In `v2`, the pipeline strips schemes and `www.`, caps URLs to `10` per registered domain (`333,399` rows across `184,624` unique domains from `707,514` deduplicated URLs), and evaluates strictly on **unseen domains** via `GroupShuffleSplit` (`266,753` train / `66,646` test, `0` domain overlap):
 
-| Metric | Value | Dataset & Size | How Measured | Source File |
-|---|---|---|---|---|
-| Accuracy | 91.05% | 707,517 URLs (141,504 test samples) | Stratified 80/20 train/test split | `model_metadata.pkl`, `train_model.py` |
-| Precision | 91.37% | 707,517 URLs (141,504 test samples) | Stratified 80/20 train/test split | `model_metadata.pkl`, `train_model.py` |
+| Model | Accuracy | Precision | Recall | F1 | ROC-AUC | PR-AUC | Source |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **XGBoost (`model_v2.pkl`)** | **75.37%** | **74.63%** | **67.67%** | **70.98%** | **83.69%** | **82.13%** | [`train_model.py`](train_model.py), [`metadata_v2.pkl`](models/metadata_v2.pkl) |
+| RandomForest | 74.68% | 75.05% | 64.61% | 69.44% | 82.93% | 81.31% | [`compare_models.py`](compare_models.py) |
+| LinearSVC (Calibrated) | 64.41% | 70.25% | 34.78% | 46.52% | 70.26% | 67.85% | [`compare_models.py`](compare_models.py) |
+| LogisticRegression | 64.39% | 70.42% | 34.51% | 46.32% | 70.28% | 68.00% | [`compare_models.py`](compare_models.py) |
+
+Full before-vs-after benchmark and sanity checks: [docs/reports/model_evaluation.md](docs/reports/model_evaluation.md).
 
 ## How It Works
 
-1. **Client Request:** The client sends a `POST /predict` request with a URL, HMAC-SHA256 signature (`X-INTERNAL-SECRET`), and Unix timestamp (`X-TIMESTAMP`).
-2. **Security Verification:** The API rejects requests older than 60 seconds to prevent replay attacks, then verifies the signature with `hmac.compare_digest` to prevent timing attacks.
-3. **Redirect Resolution:** If the URL is shortened (e.g., `bit.ly`), `requests.head` follows HTTP redirects to inspect the final landing URL without downloading page bodies.
-4. **Feature Extraction:** `feature_extractor.py` converts the URL into a 12-dimensional vector (length, dot count, HTTP scheme, digits, special characters `@`, `-`, `//`, subdomain depth, directory depth, Shannon entropy, shortener flag, and sensitive keywords).
-5. **Inference & Report:** The pre-trained XGBoost model predicts phishing probability, returning a structured verdict (`CRITICAL` if phishing, `MODERATE` if probability > 0.4, or `SAFE`) with actionable security advice and feature debug data.
+```text
+Client POST /predict (X-TIMESTAMP, X-INTERNAL-SECRET, {"url": ...})
+  -> Auth Check: fail closed if INTERNAL_SECRET unset; reject timestamps > 60s; hmac.compare_digest
+  -> Redirect Trace: check_redirects() blocks private/loopback IPs (SSRF guard) before HEAD redirects
+  -> Feature Vector: feature_extractor.py computes 21 scheme-invariant host/path lexical features
+  -> Inference: models/model_v2.pkl returns verdict, probability, security_report, and features_debug
+```
 
-## Features
+## Key Features
 
-- **12-Feature URL Analysis:** Computes structural, statistical, and lexical indicators including Shannon entropy, directory depth, and subdomain count.
-- **Redirect Chain Tracing:** Automatically unfurls shortened links via HTTP HEAD requests to analyze final destinations rather than vanity domains.
-- **HMAC-SHA256 Authentication:** Protects the internal endpoint using header-based signature verification and constant-time digest comparison.
-- **Replay Attack Defense:** Enforces a 60-second timestamp freshness window to block repeated intercepted payloads.
-- **Granular Security Reports:** Outputs classified risk tiers (`CRITICAL`, `MODERATE`, `SAFE`), enforcement actions (`Blocked`, `Warning`, `Allowed`), and feature breakdowns.
+- **21 Scheme-Invariant Features ([`feature_extractor.py`](feature_extractor.py)):** Separates host vs. path statistics (lengths, dot counts, host hyphens, digit/letter ratios, IPv4 detection, `@` / `//`, subdomain count handling two-part suffixes like `.co.uk`, directory depth, query count, hostname Shannon entropy, URL shorteners, suspicious keywords, and high-risk TLDs).
+- **Zero-Leakage Training Pipeline ([`data_ingestion.py`](data_ingestion.py), [`data_preprocessing.py`](data_preprocessing.py), [`train_model.py`](train_model.py)):** Canonicalizes URLs, caps domains at `10` rows, and verifies `0` registered-domain overlap between train and test.
+- **Hardened Flask API ([`app.py`](app.py)):** Fails closed (`503`) if `INTERNAL_SECRET` is unset, enforces HMAC-SHA256 + `60s` replay protection, blocks private/link-local SSRF targets via `socket.getaddrinfo` + `ipaddress`, and avoids fetching HTML payloads.
+- **Automated Test Suite ([`tests/`](tests/)):** `13` pytest tests covering feature extraction, ingestion/preprocessing domain capping, API auth/SSRF guards, and live `model_v2.pkl` scheme invariance.
 
 ## Tech Stack
 
-Python, Flask, XGBoost, scikit-learn, Pandas, NumPy, Joblib, Requests
+Python 3.11, Flask, Gunicorn, XGBoost, scikit-learn, Pandas, NumPy, Joblib, Requests, Pytest
 
-## Run Locally
+## Quick Start
 
 ```bash
-# Clone the repository
 git clone https://github.com/MohitSingh-2335/Phishing-detection-microservice.git
 cd Phishing-detection-microservice
-
-# Install dependencies
 pip install -r requirements.txt
 
-# Start the Flask API server (runs on port 5001 by default)
+# Set shared secret (see .env.example for required variables)
+# PowerShell: $env:INTERNAL_SECRET="your_local_test_secret"
+# bash:       export INTERNAL_SECRET="your_local_test_secret"
+
+# Run tests (uses tests/ + pre-trained models/model_v2.pkl)
+pytest tests/ -v
+
+# Start API locally on port 5001
 python app.py
 ```
 
-Test the prediction endpoint:
-```bash
-# Generate timestamp and HMAC signature
-python -c "import hmac, hashlib, time; ts=str(time.time()); print('Timestamp:', ts); print('Signature:', hmac.new(b'default_dev_secret_DO_NOT_USE_IN_PROD', ts.encode(), hashlib.sha256).hexdigest())"
+Send an authenticated prediction request (PowerShell):
 
-# Send test request
-curl -X POST http://localhost:5001/predict \
-  -H "Content-Type: application/json" \
-  -H "X-INTERNAL-SECRET: <signature>" \
-  -H "X-TIMESTAMP: <timestamp>" \
-  -d '{"url": "http://secure-paypal-login.xyz/verify"}'
+```powershell
+$env:INTERNAL_SECRET = "your_local_test_secret"
+$ts = [int][double]::Parse((Get-Date -UFormat %s))
+$sig = python -c "import hmac, hashlib, os; print(hmac.new(os.environ['INTERNAL_SECRET'].encode(), '$ts'.encode(), hashlib.sha256).hexdigest())"
+Invoke-RestMethod -Method Post -Uri http://localhost:5001/predict `
+  -Headers @{ "X-TIMESTAMP" = "$ts"; "X-INTERNAL-SECRET" = "$sig" } `
+  -ContentType "application/json" `
+  -Body '{"url": "https://secure-paypal-login.xyz/account/verify"}'
 ```
+
+*(Optional retraining requires placing source CSVs in `data/raw/` and running `python data_ingestion.py`, `python data_preprocessing.py`, and `python train_model.py`.)*
 
 ## Project Structure
 
-All modules reside at repository root (flat layout):
-- `app.py`: Flask API with HMAC-SHA256 authentication, redirect tracing, and prediction endpoints
-- `feature_extractor.py`: 12-feature URL parser (Shannon entropy, subdomain count, sensitive keywords)
-- `train_model.py`: Production XGBoost training script with stratified train-test split
-- `hypertuning.py`: Hyperparameter tuning for Random Forest and XGBoost via `RandomizedSearchCV`
-- `compare_models.py`: Model tournament script comparing Logistic Regression, Random Forest, XGBoost, and SVM
-- `data_merger.py`: Merges and deduplicates multi-source URL datasets into a single master file
-- `data_preprocessing.py`: Shuffles, sanitizes, and prepares final training datasets
-- `model.pkl`: Serialized production XGBoost model (3.72 MB)
-- `model_metadata.pkl`: Serialized model training timestamp, parameters, and evaluation metrics
+- [`app.py`](app.py): Flask API with HMAC auth, SSRF-safe redirect tracing, and prediction endpoint
+- [`config.py`](config.py): Central paths and pipeline parameters
+- [`feature_extractor.py`](feature_extractor.py): Canonicalization, registered-domain extraction, and 21 lexical features
+- [`data_ingestion.py`](data_ingestion.py): Merges and deduplicates raw CSV sources
+- [`data_preprocessing.py`](data_preprocessing.py): Canonicalizes URLs and caps rows per registered domain
+- [`compare_models.py`](compare_models.py): Evaluates LogisticRegression, LinearSVC, RandomForest, and XGBoost on `GroupShuffleSplit`
+- [`hypertuning.py`](hypertuning.py): Domain-grouped `RandomizedSearchCV` tuning for RandomForest and XGBoost
+- [`train_model.py`](train_model.py): Trains production XGBoost (`v2`) and saves model + metadata
+- [`models/`](models/): Production artifacts (`model_v2.pkl` and `metadata_v2.pkl`)
+- [`tests/`](tests/): `13` unit and integration tests (`test_api.py`, `test_feature_extractor.py`, `test_pipeline.py`)
+- [`docs/reports/model_evaluation.md`](docs/reports/model_evaluation.md): Full `v1` vs `v2` evaluation report
 
 ## Limitations
 
-- **Lexical Heuristics Only:** Detection operates solely on URL strings; it does not inspect webpage DOM, HTML content, or SSL certificate chains.
-- **Static Pattern Matching:** Shortener detection matches 7 predefined services, and keyword scanning matches 11 predefined terms.
-- **Redirect Network Dependency:** Redirect tracing relies on `requests.head` with a 3-second timeout; network failures fall back to analyzing the unexpanded URL.
-- **Clock Synchronization:** Replay protection rejects requests older than 60 seconds, requiring client and server clocks to stay in sync.
+- **Lexical URL Signals Only:** Does not inspect webpage HTML, DOM forms, TLS certificates, or domain reputation/allowlists.
+- **Static Keyword & Shortener Lists:** Keyword matching (`16` tokens), shorteners (`12` domains), and suspicious TLDs (`17` TLDs) are rule-based lists.
+- **Redirect Network Dependency:** Public URL redirect tracing uses `requests.head` (`3s` timeout, max `5` hops) and falls back to the raw URL on timeout/DNS failure.
+- **Clock Sync & HMAC Scope:** `X-TIMESTAMP` requires client/server clocks within `60` seconds and signs the timestamp string for backward compatibility with existing proxy callers.
 
 ## License
 
-MIT License
+[MIT License](LICENSE)
 
 ---
 
-Mohit Singh | GitHub: https://github.com/MohitSingh-2335 | LinkedIn: https://www.linkedin.com/in/mohit-singh-172548253/ | Portfolio: https://mohitsingh-2335.github.io/
+Mohit Singh | [GitHub](https://github.com/MohitSingh-2335) | [LinkedIn](https://www.linkedin.com/in/mohit-singh-172548253/) | [Portfolio](https://mohitsingh-2335.github.io/)
