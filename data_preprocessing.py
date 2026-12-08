@@ -1,46 +1,53 @@
-import pandas as pd
-import numpy as np
 import os
+import pandas as pd
 
-# --- CONFIGURATION ---
-INPUT_FILE = 'data/master_dataset.csv'
-OUTPUT_FILE = 'data/processed_dataset.csv'
+import config
+from feature_extractor import canonicalize_url, get_registered_domain
 
-def preprocess_data():
-    print("Loading master dataset...")
-    if not os.path.exists(INPUT_FILE):
-        print(f"Error: {INPUT_FILE} not found. Run the merger script first.")
-        return
 
-    df = pd.read_csv(INPUT_FILE)
-    print(f"Original shape: {df.shape}")
+def preprocess_data(
+    input_file=None,
+    output_file=None,
+    max_per_domain=None,
+    random_state=None,
+):
+    """Canonicalize URLs, deduplicate, cap URLs per domain, and save training data."""
+    input_file = input_file or config.MASTER_DATA_PATH
+    output_file = output_file or config.PROCESSED_DATA_PATH
+    max_per_domain = config.MAX_URLS_PER_DOMAIN if max_per_domain is None else max_per_domain
+    random_state = config.RANDOM_STATE if random_state is None else random_state
 
-    # 1. Shuffle the Data
-    # We use sample(frac=1) to shuffle 100% of the rows randomly.
-    # This prevents the model from learning "all safe URLs are at the top".
-    df = df.sample(frac=1, random_state=42).reset_index(drop=True)
+    if not os.path.exists(input_file):
+        raise FileNotFoundError(f"Master dataset not found at {input_file}. Run data_ingestion.py first.")
 
-    # 2. Final Null Check
-    # Ensure no empty strings in URL column
-    df = df.dropna(subset=['url'])
-    df = df[df['url'].str.strip() != ""]
+    df = pd.read_csv(input_file)
+    print(f"Loaded {len(df)} rows from {input_file}")
 
-    # 3. Ensure Labels are Integers (0 or 1)
-    # Since the merger script already handled 'good'/'bad', we just ensure type safety.
-    df['label'] = df['label'].astype(int)
+    df = df.dropna(subset=["url"]).copy()
+    df["url"] = df["url"].astype(str).map(canonicalize_url)
+    df = df[df["url"] != ""]
+    df["label"] = df["label"].astype(int)
 
-    # 4. Save to a new file
-    df.to_csv(OUTPUT_FILE, index=False)
-    
-    print("="*30)
-    print("PREPROCESSING COMPLETE")
-    print(f"Final shape: {df.shape}")
-    print(f"Saved to: {OUTPUT_FILE}")
-    print("="*30)
-    
-    # 5. Sanity Check
-    print("First 5 rows:")
-    print(df.head())
+    before_dedup = len(df)
+    df = df.drop_duplicates(subset=["url"]).reset_index(drop=True)
+    print(f"Canonical deduplication removed {before_dedup - len(df)} rows; {len(df)} remain")
+
+    df["domain"] = df["url"].map(get_registered_domain)
+    df = df[df["domain"] != ""].copy()
+
+    # Shuffle deterministically before domain capping so no domain order bias remains
+    df = df.sample(frac=1, random_state=random_state).reset_index(drop=True)
+    if max_per_domain and max_per_domain > 0:
+        before_cap = len(df)
+        df = df[df.groupby("domain").cumcount() < max_per_domain].reset_index(drop=True)
+        print(f"Domain cap ({max_per_domain}/domain) kept {len(df)} of {before_cap} rows across {df['domain'].nunique()} domains")
+
+    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+    df[["url", "domain", "label"]].to_csv(output_file, index=False)
+    print(f"Saved processed dataset to {output_file}")
+    print("Class balance:", df["label"].value_counts().to_dict())
+    return df
+
 
 if __name__ == "__main__":
     preprocess_data()
