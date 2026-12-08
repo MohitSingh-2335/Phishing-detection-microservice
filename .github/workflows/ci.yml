@@ -25,6 +25,8 @@ jobs:
         pip install --no-cache-dir -r requirements.txt
 
     - name: Syntax check and unit tests
+      env:
+        PYTHONPATH: .
       run: |
         python -m py_compile config.py data_ingestion.py data_preprocessing.py feature_extractor.py compare_models.py hypertuning.py train_model.py app.py
-        pytest tests/ -v
+        python -m pytest tests/ -v
