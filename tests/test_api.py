@@ -40,6 +40,25 @@ def test_health_endpoint(monkeypatch):
     assert body["model_loaded"] is True
 
 
+def test_apidocs_and_openapi_routes():
+    client = api_module.app.test_client()
+
+    docs_resp = client.get("/apidocs")
+    assert docs_resp.status_code == 200
+    assert "text/html" in docs_resp.content_type
+    docs_html = docs_resp.get_data(as_text=True)
+    assert "SwaggerUIBundle" in docs_html
+    assert "/openapi.yaml" in docs_html
+
+    spec_resp = client.get("/openapi.yaml")
+    assert spec_resp.status_code == 200
+    spec_text = spec_resp.get_data(as_text=True)
+    assert "openapi: 3.0.3" in spec_text
+    assert "/health" in spec_text
+    assert "/predict" in spec_text
+    assert "uses_https" in spec_text
+
+
 def test_predict_fails_closed_without_secret(monkeypatch):
     monkeypatch.delenv("INTERNAL_SECRET", raising=False)
     monkeypatch.delenv("MOHIT_SHARED_SECRET", raising=False)
@@ -149,6 +168,7 @@ def test_real_model_predictions_are_scheme_invariant(monkeypatch):
         "url_length",
         "dot_count",
         "is_https",
+        "uses_https",
         "digit_count",
         "special_chars",
         "subdomains",
@@ -156,7 +176,10 @@ def test_real_model_predictions_are_scheme_invariant(monkeypatch):
         "suspicious_words",
     }
     assert expected_debug_keys.issubset(set(google["features_debug"].keys()))
+    # Guard legacy v1 inverted is_https contract for frontend backward compatibility
     assert google["features_debug"]["is_https"] == 0
     assert phish_http["features_debug"]["is_https"] == 1
+    assert google["features_debug"]["uses_https"] is True
+    assert phish_http["features_debug"]["uses_https"] is False
     assert ip_phish["features_debug"]["digit_count"] > 0
 
