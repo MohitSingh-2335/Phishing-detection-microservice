@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from data_ingestion import merge_datasets, normalize_label
 from data_preprocessing import preprocess_data
@@ -12,6 +13,12 @@ def test_normalize_label_maps_safe_and_unsafe_values():
     assert normalize_label("benign") == 0
     assert normalize_label("good") == 0
     assert normalize_label("0") == 0
+
+
+@pytest.mark.parametrize("bad_value", ["unknown", "bengin", "", "   ", None, float("nan")])
+def test_normalize_label_rejects_unknown_and_missing_values(bad_value):
+    with pytest.raises(ValueError, match="Unrecognized label value"):
+        normalize_label(bad_value)
 
 
 def test_merge_and_preprocess_caps_domains_and_deduplicates(tmp_path):

@@ -11,12 +11,14 @@ SAFE_LABELS = {"good", "benign", "safe", "legitimate", "0", "0.0"}
 
 def normalize_label(value) -> int:
     """Convert raw dataset label strings or integers to binary (1=unsafe, 0=safe)."""
+    if value is None or pd.isna(value):
+        raise ValueError(f"Unrecognized label value: {value!r}")
     text = str(value).lower().strip()
     if text in UNSAFE_LABELS:
         return 1
     if text in SAFE_LABELS:
         return 0
-    return 1
+    raise ValueError(f"Unrecognized label value: {value!r}")
 
 
 def _find_column(columns, candidates):
